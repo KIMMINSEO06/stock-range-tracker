@@ -5,9 +5,6 @@ import numpy as np
 import pandas as pd
 import yfinance as yf
 
-# =========================================================
-# 👇 설정 영역: 여러 종목을 넣고 실행 옵션을 고르세요
-# =========================================================
 STOCK_LIST = [
     "NVIDIA", "SK하이닉스", "005930.KS", "테슬라",
     "VOO", "IVV", "QQQ", "알파벳A", "알파벳B",
@@ -15,27 +12,43 @@ STOCK_LIST = [
     "meta", "아마존", "AMD", "현대차", "LG전자"
 ]
 LOG_DIR = "stock_range_logs"
-
-# 평소 매일 돌릴 때는 False, 3개월 백테스트 표를 함께 보려면 True
 RUN_BACKTEST_FIRST = False
+
+
+def _extract_close_series(raw) -> pd.Series:
+    if raw is None or getattr(raw, "empty", True):
+        return pd.Series(dtype="float64")
+    if isinstance(raw, pd.DataFrame):
+        if "Close" in raw.columns:
+            col = raw["Close"]
+        elif ("Close",) in raw.columns:
+            col = raw[("Close",)]
+        else:
+            close_cols = [c for c in raw.columns if "Close" in str(c)]
+            if not close_cols:
+                return pd.Series(dtype="float64")
+            col = raw[close_cols[0]]
+        if isinstance(col, pd.DataFrame):
+            col = col.iloc[:, 0]
+        s = pd.to_numeric(col, errors="coerce").dropna()
+        return s
+    s = pd.to_numeric(pd.Series(raw), errors="coerce").dropna()
+    return s
 
 
 def get_usd_krw_rate(default_rate: float = 1400.0) -> float:
     try:
         fx = yf.download("KRW=X", period="5d", interval="1d", auto_adjust=True, progress=False)
-        if fx is not None and not fx.empty:
-            s = fx["Close"].squeeze().dropna()
-            if len(s) > 0:
-                val = float(s.iloc[-1])
-                if val > 0:
-                    return val
+        s = _extract_close_series(fx)
+        if len(s) > 0 and float(s.iloc[-1]) > 0:
+            return float(s.iloc[-1])
     except Exception:
         pass
     return default_rate
 
 
 def format_krw(amount: float) -> str:
-    if np.isnan(amount) or np.isinf(amount):
+    if amount is None or np.isnan(amount) or np.isinf(amount):
         return "-"
     if abs(amount) >= 100_000_000:
         return f"₩{amount / 100_000_000:.2f}억"
@@ -44,9 +57,8 @@ def format_krw(amount: float) -> str:
     return f"₩{amount:,.1f}"
 
 
-def resolve_ticker(query: str) -> tuple[str, str] | None:
-    """반환: (market: 'US' 또는 'KR', ticker: str)"""
-    q = (query or "").strip()
+def resolve_ticker(query: str):
+    q = str(query or "").strip()
     if not q:
         return None
 
@@ -92,7 +104,7 @@ def resolve_ticker(query: str) -> tuple[str, str] | None:
         for sfx in (".KS", ".KQ"):
             try:
                 test = yf.download(f"{q}{sfx}", period="5d", interval="1d", auto_adjust=True, progress=False)
-                if test is not None and not test.empty:
+                if len(_extract_close_series(test)) > 0:
                     return ("KR", f"{q}{sfx}")
             except Exception:
                 continue
@@ -103,13 +115,17 @@ def resolve_ticker(query: str) -> tuple[str, str] | None:
 
     try:
         search = yf.Search(q, max_results=6)
-        quotes = getattr(search, "quotes", []) or []
+        quotes = getattr(search, "quotes", None) or []
         for item in quotes:
+            if not isinstance(item, dict):
+                continue
             sym = str(item.get("symbol") or "").strip().upper()
             if sym.endswith(".KS") or sym.endswith(".KQ"):
                 return ("KR", sym)
         us_exch = {"NMS", "NGM", "NCM", "NYQ", "ASE", "PCX", "NASDAQ", "NYSE"}
         for item in quotes:
+            if not isinstance(item, dict):
+                continue
             sym = str(item.get("symbol") or "").strip().upper()
             exch = str(item.get("exchange") or "").strip().upper()
             qtype = str(item.get("quoteType") or "").strip().upper()
@@ -138,80 +154,7 @@ def get_bias_icon(low_pct: float, high_pct: float) -> str:
     return "⚪"
 
 
-def backtest_3m_single(query: str) -> dict:
-    try:
-        resolved = resolve_ticker(query)
-        if not resolved:
-            return {"입력": query, "티커": "-", "1일적중률": "실패", "1일오차": "-", "2일적중률": "실패", "2일오차": "-"}
-
-        _, ticker = resolved
-        raw = yf.download(ticker, period="6mo", interval="1d", auto_adjust=True, progress=False)
-        if raw is None or raw.empty:
-            return {"입력": query, "티커": ticker, "1일적중률": "데이터없음", "1일오차": "-", "2일적중률": "데이터없음", "2일오차": "-"}
-
-        closes = raw["Close"].squeeze().dropna()
-        if len(closes) < 30:
-            return {"입력": query, "티커": ticker, "1일적중률": "표본부족", "1일오차": "-", "2일적중률": "표본부족", "2일오차": "-"}
-
-        df = pd.DataFrame({"close": closes})
-        df["chg_1d"] = df["close"].pct_change() * 100.0
-
-        eval_start_idx = max(21, len(df) - 63)
-        eval_end_idx = len(df) - 3
-
-        records = []
-        for i in range(eval_start_idx, eval_end_idx + 1):
-            win_pct = df["chg_1d"].iloc[i - 19 : i + 1].dropna()
-            if len(win_pct) < 15:
-                continue
-            mean_1d = float(win_pct.mean())
-            std_1d = float(win_pct.std())
-            if np.isnan(std_1d) or std_1d == 0:
-                continue
-
-            px_t = float(df["close"].iloc[i])
-            px_t1 = float(df["close"].iloc[i + 1])
-            px_t2 = float(df["close"].iloc[i + 2])
-
-            act_1d_pct = (px_t1 - px_t) / px_t * 100.0
-            act_2d_pct = (px_t2 - px_t) / px_t * 100.0
-
-            d1_hit = ((mean_1d - std_1d) <= act_1d_pct <= (mean_1d + std_1d))
-            d1_err = abs(act_1d_pct - mean_1d)
-
-            d2_center = mean_1d * 2.0
-            d2_std = std_1d * np.sqrt(2.0)
-            d2_hit = ((d2_center - d2_std) <= act_2d_pct <= (d2_center + d2_std))
-            d2_err = abs(act_2d_pct - d2_center)
-
-            records.append({"d1_hit": d1_hit, "d1_err": d1_err, "d2_hit": d2_hit, "d2_err": d2_err})
-
-        if not records:
-            return {"입력": query, "티커": ticker, "1일적중률": "없음", "1일오차": "-", "2일적중률": "없음", "2일오차": "-"}
-
-        res_df = pd.DataFrame(records)
-        return {
-            "입력": query,
-            "티커": ticker,
-            "1일적중률": f"{float(res_df['d1_hit'].mean()) * 100:.1f}%",
-            "1일오차": f"{float(res_df['d1_err'].mean()):.2f}%p",
-            "2일적중률": f"{float(res_df['d2_hit'].mean()) * 100:.1f}%",
-            "2일오차": f"{float(res_df['d2_err'].mean()):.2f}%p",
-        }
-    except Exception as e:
-        return {"입력": query, "티커": "-", "1일적중률": f"에러({type(e).__name__})", "1일오차": "-", "2일적중률": "-", "2일오차": "-"}
-
-
-def run_backtest_summary(stock_list: list[str]):
-    rows = [backtest_3m_single(item) for item in stock_list]
-    print("=" * 78)
-    print("🧪 최근 3개월 1일·2일 백테스트 요약")
-    print("=" * 78)
-    print(pd.DataFrame(rows).to_string(index=False))
-    print("=" * 78 + "\n")
-
-
-def update_single_stock_log(log_path: str, ticker: str, closes_series: pd.Series) -> tuple[float, pd.DataFrame]:
+def update_single_stock_log(log_path: str, ticker: str, closes_series: pd.Series):
     cols = [
         "ticker", "forecast_from_date", "base_close", "base_close_krw",
         "mean_1d", "std_1d", "used_k",
@@ -228,7 +171,7 @@ def update_single_stock_log(log_path: str, ticker: str, closes_series: pd.Series
     else:
         log_df = pd.DataFrame(columns=cols)
 
-    dates_str = [d.strftime("%Y-%m-%d") for d in closes_series.index]
+    dates_str = [pd.Timestamp(d).strftime("%Y-%m-%d") for d in closes_series.index]
     close_map = dict(zip(dates_str, [float(v) for v in closes_series.values]))
 
     for idx, row in log_df.iterrows():
@@ -255,15 +198,11 @@ def update_single_stock_log(log_path: str, ticker: str, closes_series: pd.Series
     if len(verified) >= 10:
         hit_rate = float(verified["in_range_1d"].astype(bool).mean())
         diff_hit = 0.682 - hit_rate
-
         mean_err = float(verified["abs_err_pct"].mean()) if "abs_err_pct" in verified.columns else np.nan
         mean_std = float(verified["std_1d"].mean()) if "std_1d" in verified.columns else np.nan
-
         err_adjust = 0.0
         if not np.isnan(mean_err) and not np.isnan(mean_std) and mean_std > 0:
-            err_ratio = mean_err / mean_std
-            err_adjust = float(np.clip((err_ratio - 0.85) * 0.25, -0.15, 0.15))
-
+            err_adjust = float(np.clip(((mean_err / mean_std) - 0.85) * 0.25, -0.15, 0.15))
         adj_k = float(np.clip(1.0 + diff_hit * 0.5 + err_adjust, 0.75, 1.50))
 
     return adj_k, log_df
@@ -283,14 +222,7 @@ def process_one_stock_safely(query: str, usd_krw: float, log_dir: str = LOG_DIR)
         log_path = get_stock_log_path(log_dir, ticker)
 
         raw = yf.download(ticker, period="3mo", interval="1d", auto_adjust=True, progress=False)
-        if raw is None or raw.empty:
-            return {
-                "입력": query, "티커": ticker, "상태": "❌ 데이터없음", "기준일": "-",
-                "기준가(원)": "-", "1일예상": "-", "1일예상(원)": "-",
-                "2일예상": "-", "2일예상(원)": "-", "신호(1일/2일)": "-"
-            }
-
-        closes = raw["Close"].squeeze().dropna()
+        closes = _extract_close_series(raw)
         if len(closes) < 5:
             return {
                 "입력": query, "티커": ticker, "상태": "❌ 데이터부족", "기준일": "-",
@@ -303,13 +235,13 @@ def process_one_stock_safely(query: str, usd_krw: float, log_dir: str = LOG_DIR)
         df_20d = df.tail(20).copy()
 
         valid_pct = df_20d["chg_pct"].dropna()
-        mean_1d = float(valid_pct.mean())
-        std_1d = float(valid_pct.std())
+        mean_1d = float(valid_pct.mean()) if len(valid_pct) > 0 else 0.0
+        std_1d = float(valid_pct.std()) if len(valid_pct) > 1 else 0.0
         if np.isnan(std_1d):
             std_1d = 0.0
 
         latest_px = float(df_20d["close"].iloc[-1])
-        last_date = df_20d.index[-1].strftime("%Y-%m-%d")
+        last_date = pd.Timestamp(df_20d.index[-1]).strftime("%Y-%m-%d")
 
         adj_k, log_df = update_single_stock_log(log_path, ticker, closes)
         eff_std_1d = std_1d * adj_k
@@ -434,9 +366,6 @@ def print_cumulative_summary(log_dir: str = LOG_DIR):
         print(pd.DataFrame(rows).to_string(index=False))
     print("=" * 78)
 
-
-if RUN_BACKTEST_FIRST:
-    run_backtest_summary(STOCK_LIST)
 
 usd_krw_rate = get_usd_krw_rate()
 print(f"💱 적용 환율 (USD/KRW): {usd_krw_rate:,.2f}원")

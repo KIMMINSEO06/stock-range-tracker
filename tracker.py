@@ -6,12 +6,11 @@ numpy를 np로 가져오기
 판다를 PD로 가져오기
 yfinance를 yf로 가져오기
 
-스톡_리스트 = [
- "NVIDIA", "SK 하이닉스", "005930".KS", "테슬라",
- "VOO", "IVV", "QQQ", "알파벳A", "알파벳B",
- "네이버", "카카오", "SNDK", "사과", "MSFT",
- "meta", "아마존", "AMD", "현대차", "LG전자"
-]
+STOCK_LIST = [
+    "NVIDIA", "SK하이닉스", "005930.KS", "테슬라",
+    "VOO", "IVV", "QQQ", "알파벳A", "알파벳B",
+    "네이버", "카카오", "SNDK", "apple", "MSFT",
+    "meta", "아마존", "AMD", "현대차", "LG전자"]
 LOG_DIR = "stock_range_logs"
 RUN_BACKTEST_FIRST = 거짓
 
@@ -19,27 +18,27 @@ RUN_BACKTEST_FIRST = 거짓
 def _extract_close_series(원시) -> pd.시리즈:
  원시가 없음 또는 getattr(원시, "빈", 참)인 경우:
  PD 복귀.급수(dtype="float64")
- if is instance(원시, PD).데이터프레임):
+ 인스턴스(원시, PD)인 경우.데이터프레임):
  raw.columns에서 "닫힘"인 경우:
- col = raw ["닫기"]
- raw.columns의 elif ("닫기"):
- col = raw [("닫기",))]
+ col = 생 ["닫기"]
+ 생.columns의 엘리프("닫기"):
+ col = 원시 [("닫기",))]
  그렇지 않으면:
- close_cols = [str(c)에서 "Close"인 경우 원시 c의 경우 c] columns]
- close_cols가 아니라면:
+ close_cols = [str(c)에서 "닫기"인 경우 원시 c 의 경우] 열
+ close_cols 가 아니라면:
  PD 복귀.급수(dtype="float64")
  col = 원시 [close_cols[0]]
  if is 인스턴스(col, pd.데이터프레임):
  col = col.iloc[:, 0]
- pd.to _numeric(col, errors="corce").dropna ()를 반환합니다
- pd.to _numeric(PD)를 반환합니다.시리즈(원시, 오류="강제")드롭나 ()
+ pd.to _numeric(col, errors="corce")dropna () 를 반환합니다
+ pd.to _숫자(PD) 를 반환합니다.시리즈(원시, 오류="강제")드롭나 ()
 
 
-def get_usd_krw_rate (기본값: float = 1400.0) -> float:
+def get_USD_krw_rate (기본값: float = 1400.0) -> float:
  시도:
  fx = yf.download("KRW=X", period="5d", interval="1d", 자동 조정=사실, 진행 상황=false)
  s = _extract_close_시리즈(fx)
- len(s) > 0이고 float(s.iloc[-1]) > 0인 경우:
+ 렌 > 0 이고 플로트(s.iloc[-1]) > 0 인 경우:
  반환 플로트(s.iloc[-1])
  예외:
  통과하다
@@ -57,9 +56,9 @@ def 형식_krw(금액: 플로트) -> str:
 
 
 def resolve_ticker(query: str):
-    q = str(query or "").strip()
-    if not q:
-        return None
+ q = str(query 또는 ".strip ()")
+ 그렇지 않은 경우:
+ 없음 반환
 
  kr_map = {
  "삼성전자": "005930.KS",

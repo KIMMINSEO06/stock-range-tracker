@@ -1,38 +1,43 @@
-가져오기 글로브
-os 가져오기
-가져오기 re
-가져오기 추적
-numpy를 np로 가져오기
-판다를 PD로 가져오기
-yfinance를 yf로 가져오기
+import glob
+import os
+import re
+import traceback
+import numpy as np
+import pandas as pd
+import yfinance as yf
 
-스톡_리스트 = [
- "NVIDIA", "SK 하이닉스", "005930".KS", "테슬라",
- "VOO", "IVV", "QQQ", "알파벳A", "알파벳B",
- "네이버", "카카오", "SNDK", "사과", "MSFT",
- "meta", "아마존", "AMD", "현대차", "LG전자"
+STOCK_LIST = [
+    "NVIDIA", "SK하이닉스", "005930.KS", "테슬라",
+    "VOO", "IVV", "QQQ", "A", "C",
+    "네이버", "카카오", "SNDK", "apple", "MSFT",
+    "meta", "아마존", "AMD", "현대차", "LG전자"
 ]
 LOG_DIR = "stock_range_logs"
-RUN_BACKTEST_FIRST = 거짓
+RUN_BACKTEST_FIRST = False
+
+EXPLICIT_US_TICKERS = {
+    "A": "A",
+    "C": "C",
+}
 
 
-def _extract_close_series(원시) -> pd.시리즈:
- 원시가 없음 또는 getattr(원시, "빈", 참)인 경우:
- PD 복귀.급수(dtype="float64")
- if is instance(원시, PD).데이터프레임):
- raw.columns에서 "닫힘"인 경우:
- col = raw ["닫기"]
- raw.columns의 elif ("닫기"):
- col = raw [("닫기",))]
- 그렇지 않으면:
- close_cols = [str(c)에서 "Close"인 경우 원시 c의 경우 c] columns]
- close_cols가 아니라면:
- PD 복귀.급수(dtype="float64")
- col = 원시 [close_cols[0]]
- if is 인스턴스(col, pd.데이터프레임):
- col = col.iloc[:, 0]
- pd.to _numeric(col, errors="corce").dropna ()를 반환합니다
- pd.to _numeric(PD)를 반환합니다.시리즈(원시, 오류="강제")드롭나 ()
+def _extract_close_series(raw) -> pd.Series:
+    if raw is None or getattr(raw, "empty", True):
+        return pd.Series(dtype="float64")
+    if isinstance(raw, pd.DataFrame):
+        if "Close" in raw.columns:
+            col = raw["Close"]
+        elif ("Close",) in raw.columns:
+            col = raw[("Close",)]
+        else:
+            close_cols = [c for c in raw.columns if "Close" in str(c)]
+            if not close_cols:
+                return pd.Series(dtype="float64")
+            col = raw[close_cols[0]]
+        if isinstance(col, pd.DataFrame):
+            col = col.iloc[:, 0]
+        return pd.to_numeric(col, errors="coerce").dropna()
+    return pd.to_numeric(pd.Series(raw), errors="coerce").dropna()
 
 
 def get_usd_krw_rate(default_rate: float = 1400.0) -> float:
@@ -61,6 +66,9 @@ def resolve_ticker(query: str):
     if not q:
         return None
 
+    if q.upper() in EXPLICIT_US_TICKERS:
+        return ("US", EXPLICIT_US_TICKERS[q.upper()])
+
     kr_map = {
         "삼성전자": "005930.KS",
         "SK하이닉스": "000660.KS",
@@ -87,8 +95,8 @@ def resolve_ticker(query: str):
         "google": "GOOGL",
         "alphabet": "GOOGL",
         "알파벳": "GOOGL",
-        "알파벳a": "A",
-        "알파벳b": "B",
+        "알파벳a": "GOOGL",
+        "알파벳c": "GOOG",
         "구글": "GOOGL",
         "meta": "META",
         "메타": "META",
@@ -371,6 +379,7 @@ def process_one_stock_safely(query: str, usd_krw: float, log_dir: str = LOG_DIR)
             "abs_err_pct": np.nan,
         }
         log_df = pd.concat([log_df, pd.DataFrame([new_row])], ignore_index=True)
+        log_df = log_df.sort_values("forecast_from_date").reset_index(drop=True)
         log_df.to_csv(log_path, index=False)
 
         return {

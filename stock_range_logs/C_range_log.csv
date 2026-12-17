@@ -1,2 +1,2 @@
 ticker,forecast_from_date,base_close,base_close_krw,mean_1d,std_1d,used_k,d1_low_pct,d1_high_pct,d1_low_krw,d1_high_krw,d1_badge,d2_low_krw,d2_high_krw,actual_1d_date,actual_1d_close,actual_1d_pct,in_range_1d,abs_err_pct
-C,2026-12-17,106.58,143426.8,-0.4643,1.799,1.0,-2.26,1.33,140180.6,145341.1,🟢 하락폭,138445.9,145743.9,,,,,
+C,2026-12-17,108.27,145045.0,-0.3842,1.9032,1.0,-2.29,1.52,141727.2,147248.2,🟢 하락폭,140026.5,147834.4,,,,,

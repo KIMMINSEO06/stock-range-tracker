@@ -8,7 +8,7 @@ import yfinance as yf
 
 STOCK_LIST = [
     "NVIDIA", "SK하이닉스", "005930.KS", "테슬라",
-    "VOO", "IVV", "QQQ", "알파벳a", "알파벳c",
+    "VOO", "IVV", "QQQ", "GOOGL", "GOOG",
     "네이버", "카카오", "SNDK", "apple", "MSFT",
     "meta", "아마존", "AMD", "현대차", "LG전자"
 ]

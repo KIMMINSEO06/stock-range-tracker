@@ -1,0 +1,2 @@
+ticker,forecast_from_date,base_close,base_close_krw,mean_1d,std_1d,used_k,d1_low_pct,d1_high_pct,d1_low_krw,d1_high_krw,d1_badge,d2_low_krw,d2_high_krw,actual_1d_date,actual_1d_close,actual_1d_pct,in_range_1d,abs_err_pct
+GOOG,2026-12-18,278.61,371264.5,0.1815,2.9109,1.0,-2.73,3.09,361131.2,382745.6,🔴 상승폭,357328.5,387895.9,,,,,

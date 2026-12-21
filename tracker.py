@@ -8,17 +8,15 @@ import yfinance as yf
 
 STOCK_LIST = [
     "NVIDIA", "SK하이닉스", "005930.KS", "테슬라",
-    "VOO", "IVV", "QQQ", "A", "C",
+    "VOO", "IVV", "QQQ", "알파벳A", "알파벳C",
     "네이버", "카카오", "SNDK", "apple", "MSFT",
     "meta", "아마존", "AMD", "현대차", "LG전자"
 ]
 LOG_DIR = "stock_range_logs"
 RUN_BACKTEST_FIRST = False
 
-EXPLICIT_US_TICKERS = {
-    "A": "A",
-    "C": "C",
-}
+pd.set_option("display.max_columns", None)
+pd.set_option("display.width", 1000)
 
 
 def _extract_close_series(raw) -> pd.Series:
@@ -65,9 +63,6 @@ def resolve_ticker(query: str):
     q = str(query or "").strip()
     if not q:
         return None
-
-    if q.upper() in EXPLICIT_US_TICKERS:
-        return ("US", EXPLICIT_US_TICKERS[q.upper()])
 
     kr_map = {
         "삼성전자": "005930.KS",
@@ -168,6 +163,24 @@ def get_bias_icon(low_pct: float, high_pct: float) -> str:
     return "⚪"
 
 
+def build_trade_plan(base, low1, high1, high2, std_pct):
+    """진입/익절/손절 가격표 계산 (모든 값은 원화 기준).
+
+    진입가  : 기준가와 1일 예상 하단 중 낮은 값 (눌릴 때 지정가 매수)
+    1차 익절: 1일 예상 상단
+    2차 익절: 2일 예상 상단
+    손절가  : 진입가에서 1일 표준편차(%)만큼 더 아래
+    손익비  : (1차 익절 - 진입) / (진입 - 손절) (1차 익절이 진입가보다 높을 때만 계산)
+    """
+    entry = min(base, low1)
+    tp1, tp2 = high1, high2
+    stop = entry * (1.0 - max(float(std_pct), 0.0) / 100.0)
+    risk = entry - stop
+    reward = tp1 - entry
+    rr = (reward / risk) if (risk > 0 and reward > 0) else np.nan
+    return entry, tp1, tp2, stop, rr
+
+
 def backtest_3m_single(query: str) -> dict:
     try:
         resolved = resolve_ticker(query)
@@ -255,28 +268,41 @@ def update_single_stock_log(log_path: str, ticker: str, closes_series: pd.Series
     else:
         log_df = pd.DataFrame(columns=cols)
 
+    for c in cols:
+        if c not in log_df.columns:
+            log_df[c] = np.nan
+
     for c in ["ticker", "forecast_from_date", "d1_badge", "actual_1d_date"]:
-        if c in log_df.columns:
-            log_df[c] = log_df[c].astype(object)
-    if "in_range_1d" in log_df.columns:
-        log_df["in_range_1d"] = log_df["in_range_1d"].astype(object)
+        log_df[c] = log_df[c].astype(object)
+    log_df["in_range_1d"] = log_df["in_range_1d"].astype(object)
+
+    numeric_cols = [
+        "base_close", "base_close_krw", "mean_1d", "std_1d", "used_k",
+        "d1_low_pct", "d1_high_pct", "d1_low_krw", "d1_high_krw",
+        "d2_low_krw", "d2_high_krw", "actual_1d_close", "actual_1d_pct", "abs_err_pct"
+    ]
+    for c in numeric_cols:
+        log_df[c] = pd.to_numeric(log_df[c], errors="coerce")
 
     dates_str = [pd.Timestamp(d).strftime("%Y-%m-%d") for d in closes_series.index]
     close_map = dict(zip(dates_str, [float(v) for v in closes_series.values]))
 
     for idx, row in log_df.iterrows():
         if pd.isna(row.get("actual_1d_pct")):
-            f_date = str(row.get("forecast_from_date", ""))
+            f_date = str(row.get("forecast_from_date", "") or "").strip()
             if f_date in close_map:
                 later_dates = [d for d in dates_str if d > f_date]
                 if later_dates:
                     next_d = later_dates[0]
-                    prev_px = float(row["base_close"])
+                    prev_px = row.get("base_close", np.nan)
                     next_px = close_map[next_d]
-                    if prev_px > 0:
-                        act_pct = (next_px - prev_px) / prev_px * 100.0
-                        in_rng = (float(row["d1_low_pct"]) <= act_pct <= float(row["d1_high_pct"]))
-                        err_pct = abs(act_pct - float(row["mean_1d"]))
+                    low_pct = row.get("d1_low_pct", np.nan)
+                    high_pct = row.get("d1_high_pct", np.nan)
+                    mean_1d_val = row.get("mean_1d", np.nan)
+                    if pd.notna(prev_px) and prev_px > 0 and pd.notna(low_pct) and pd.notna(high_pct) and pd.notna(mean_1d_val):
+                        act_pct = (next_px - float(prev_px)) / float(prev_px) * 100.0
+                        in_rng = (float(low_pct) <= act_pct <= float(high_pct))
+                        err_pct = abs(act_pct - float(mean_1d_val))
                         log_df.at[idx, "actual_1d_date"] = str(next_d)
                         log_df.at[idx, "actual_1d_close"] = float(next_px)
                         log_df.at[idx, "actual_1d_pct"] = round(act_pct, 4)
@@ -305,7 +331,9 @@ def process_one_stock_safely(query: str, usd_krw: float, log_dir: str = LOG_DIR)
             return {
                 "입력": query, "티커": "-", "상태": "❌ 매핑실패", "기준일": "-",
                 "기준가(원)": "-", "1일예상": "-", "1일예상(원)": "-",
-                "2일예상": "-", "2일예상(원)": "-", "신호(1일/2일)": "-"
+                "2일예상": "-", "2일예상(원)": "-", "신호(1일/2일)": "-",
+                "진입(원)": "-", "1차익절(원)": "-", "2차익절(원)": "-",
+                "손절(원)": "-", "손익비": "-"
             }
 
         market, ticker = resolved
@@ -317,7 +345,9 @@ def process_one_stock_safely(query: str, usd_krw: float, log_dir: str = LOG_DIR)
             return {
                 "입력": query, "티커": ticker, "상태": "❌ 데이터부족", "기준일": "-",
                 "기준가(원)": "-", "1일예상": "-", "1일예상(원)": "-",
-                "2일예상": "-", "2일예상(원)": "-", "신호(1일/2일)": "-"
+                "2일예상": "-", "2일예상(원)": "-", "신호(1일/2일)": "-",
+                "진입(원)": "-", "1차익절(원)": "-", "2차익절(원)": "-",
+                "손절(원)": "-", "손익비": "-"
             }
 
         df = pd.DataFrame({"close": closes})
@@ -350,6 +380,10 @@ def process_one_stock_safely(query: str, usd_krw: float, log_dir: str = LOG_DIR)
         d1_high_krw = base_krw * (1.0 + d1_high_pct / 100.0)
         d2_low_krw = base_krw * (1.0 + d2_low_pct / 100.0)
         d2_high_krw = base_krw * (1.0 + d2_high_pct / 100.0)
+
+        entry_krw, tp1_krw, tp2_krw, stop_krw, rr = build_trade_plan(
+            base_krw, d1_low_krw, d1_high_krw, d2_high_krw, eff_std_1d
+        )
 
         i1 = get_bias_icon(d1_low_pct, d1_high_pct)
         i2 = get_bias_icon(d2_low_pct, d2_high_pct)
@@ -393,6 +427,11 @@ def process_one_stock_safely(query: str, usd_krw: float, log_dir: str = LOG_DIR)
             "2일예상": f"{d2_low_pct:+.1f}%~{d2_high_pct:+.1f}%",
             "2일예상(원)": f"{format_krw(d2_low_krw)}~{format_krw(d2_high_krw)}",
             "신호(1일/2일)": f"{i1} / {i2}",
+            "진입(원)": format_krw(entry_krw),
+            "1차익절(원)": format_krw(tp1_krw),
+            "2차익절(원)": format_krw(tp2_krw),
+            "손절(원)": format_krw(stop_krw),
+            "손익비": "-" if np.isnan(rr) else f"{rr:.1f}",
         }
     except Exception as e:
         print(f"\n[DEBUG {query}] {type(e).__name__}: {e}")
@@ -400,7 +439,9 @@ def process_one_stock_safely(query: str, usd_krw: float, log_dir: str = LOG_DIR)
         return {
             "입력": query, "티커": "-", "상태": f"⚠️ 에러({type(e).__name__})", "기준일": "-",
             "기준가(원)": "-", "1일예상": "-", "1일예상(원)": "-",
-            "2일예상": "-", "2일예상(원)": "-", "신호(1일/2일)": "-"
+            "2일예상": "-", "2일예상(원)": "-", "신호(1일/2일)": "-",
+            "진입(원)": "-", "1차익절(원)": "-", "2차익절(원)": "-",
+            "손절(원)": "-", "손익비": "-"
         }
 
 
@@ -431,10 +472,12 @@ def print_cumulative_summary(log_dir: str = LOG_DIR):
             else:
                 hit_str = "-"
                 err_str = "-"
-            k_val = float(df["used_k"].dropna().iloc[-1]) if "used_k" in df.columns and not df["used_k"].dropna().empty else 1.0
+            k_val = float(pd.to_numeric(df["used_k"], errors="coerce").dropna().iloc[-1]) if "used_k" in df.columns and not pd.to_numeric(df["used_k"], errors="coerce").dropna().empty else 1.0
             base_krw_str = "-"
-            if "base_close_krw" in df.columns and not df["base_close_krw"].dropna().empty:
-                base_krw_str = format_krw(float(df["base_close_krw"].dropna().iloc[-1]))
+            if "base_close_krw" in df.columns:
+                base_vals = pd.to_numeric(df["base_close_krw"], errors="coerce").dropna()
+                if not base_vals.empty:
+                    base_krw_str = format_krw(float(base_vals.iloc[-1]))
             rows.append({
                 "종목": ticker,
                 "기록수": len(df),
